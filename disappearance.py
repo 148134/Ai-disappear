@@ -103,10 +103,10 @@ class BackgroundCapturer:
 # --------------------------------------------------------------------------- #
 class DisappearanceEffect:
     EDGE_WIDTH = 0.18        # softness of the dissolve front (fraction of the sweep)
-    CHARGE_SECONDS = 2.0     # genjutsu build-up before the body starts to dissolve
+    CHARGE_SECONDS = 0.6     # genjutsu build-up before the body starts to dissolve
     RED_FADE_SECONDS = 1.4   # how long the red world takes to fade after you vanish
 
-    def __init__(self, vanish_seconds: float = 2.8, restore_seconds: float = 1.6):
+    def __init__(self, vanish_seconds: float = 1.15, restore_seconds: float = 1.0):
         self.vanish_seconds = vanish_seconds
         self.restore_seconds = restore_seconds
         self.progress = 0.0   # linear 0 (visible) .. 1 (invisible)
@@ -148,7 +148,7 @@ class DisappearanceEffect:
         self._hold = None
 
     def disappear(self):
-        """Start the sequence: red genjutsu -> Sharingan -> body turns into crows."""
+        """Start the quick red charge and dissolve the body into crows."""
         if not self.has_background:
             return
         self.paused = False
