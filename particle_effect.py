@@ -135,12 +135,7 @@ class ParticleSystem:
 
 # --------------------------------------------------------------------------- #
 class CrowSwarm:
-    """Black crows that burst out of the dissolving body and fly away.
-
-    Each crow is three small polygons (body + two flapping wings) that point in
-    their direction of flight. They are drawn into a small mask over the area
-    they cover and multiplied onto the frame, so they look like dark silhouettes.
-    """
+    """Animated crow silhouettes with articulated, feathered wings."""
 
     def __init__(self, shape, capacity: int = 220):
         self.h, self.w = shape[:2]
@@ -182,94 +177,130 @@ class CrowSwarm:
             ang = np.arctan2(d[:, 1], d[:, 0])
         else:
             ang = rng.uniform(0, 2 * np.pi, count)
-        ang = ang + rng.normal(0, 0.6, count)           # scatter around "outward"
-        spd = rng.uniform(110, 300, count) * self._scale
+        ang += rng.normal(0, 0.48, count)
+        spd = rng.uniform(85, 235, count) * self._scale
         vel = np.stack([np.cos(ang), np.sin(ang)], axis=1) * spd[:, None]
-        vel[:, 1] -= 70 * self._scale                    # crows rise as they leave
+        vel[:, 1] -= 48 * self._scale
 
-        life = rng.uniform(1.6, 3.0, count).astype(np.float32)
+        life = rng.uniform(2.0, 3.8, count).astype(np.float32)
         self.pos[idx] = start
         self.vel[idx] = vel.astype(np.float32)
         self.life[idx] = life
         self.max_life[idx] = life
-        self.size[idx] = rng.uniform(7, 16, count) * self._scale
+        self.size[idx] = rng.uniform(10, 21, count) * self._scale
         self.phase[idx] = rng.uniform(0, 2 * np.pi, count)
-        self.hz[idx] = rng.uniform(8, 13, count)
-        self.turn[idx] = rng.normal(0, 0.9, count)
+        self.hz[idx] = rng.uniform(3.2, 5.2, count)
+        self.turn[idx] = rng.normal(0, 0.48, count)
 
     def update(self, dt: float):
-        a = self.life > 0
-        n = int(a.sum())
-        if n == 0:
+        alive = self.life > 0
+        if not alive.any():
             return
-        v = self.vel[a]
-        th = self.turn[a] * dt                           # gentle curved flight
-        c, s = np.cos(th), np.sin(th)
-        vx = v[:, 0] * c - v[:, 1] * s
-        vy = v[:, 0] * s + v[:, 1] * c
-        v = np.stack([vx, vy], axis=1) * (1.0 + 0.30 * dt)  # speed up as they flee
-        self.vel[a] = v
-        self.pos[a] += v * dt
-        self.life[a] -= dt
-        self.phase[a] += 2 * np.pi * self.hz[a] * dt
+        v = self.vel[alive]
+        turn = self.turn[alive] * dt
+        c, sn = np.cos(turn), np.sin(turn)
+        vx = v[:, 0] * c - v[:, 1] * sn
+        vy = v[:, 0] * sn + v[:, 1] * c
+        v = np.stack([vx, vy], axis=1)
+        v[:, 1] += 9.0 * dt  # subtle gravity; wing motion supplies lift
+        self.vel[alive] = v
+        self.pos[alive] += v * dt
+        self.life[alive] -= dt
+        self.phase[alive] += 2 * np.pi * self.hz[alive] * dt
 
     def render(self, frame: np.ndarray) -> np.ndarray:
+        """Draw small, feathered crows with a beak, tail and flapping wings."""
         alive = np.nonzero(self.life > 0)[0]
         if alive.size == 0:
             return frame
+
         H, W = frame.shape[:2]
-        pos = self.pos[alive]
-        vel = self.vel[alive]
-        s = self.size[alive][:, None, None]
-        heading = np.arctan2(vel[:, 1], vel[:, 0])
-        flap = (0.5 + 0.5 * np.sin(self.phase[alive]))[:, None]  # 0..1
-        age = self.max_life[alive] - self.life[alive]
-        alpha = (np.clip(self.life[alive] / self.max_life[alive] * 2.2, 0, 1)
-                 * np.clip(age / 0.10, 0, 1))
-        s = s * (0.55 + 0.45 * np.clip(self.life[alive] / self.max_life[alive] * 1.5, 0, 1))[:, None, None]
-
-        n = alive.size
-        body = np.broadcast_to(np.array([[1.0, 0.0], [0.15, 0.20], [-0.95, 0.0], [0.15, -0.20]],
-                                        np.float32), (n, 4, 2))
-        span = 0.30 + 0.95 * flap                                   # wing tip distance
-        tip_y = np.broadcast_to(span, (n, 1))
-        zeros = np.zeros((n, 1), np.float32)
-
-        def wing(sign):
-            return np.stack([
-                np.concatenate([zeros + 0.45, sign * (zeros + 0.08)], axis=1),
-                np.concatenate([zeros - 0.40, sign * tip_y], axis=1),
-                np.concatenate([zeros - 0.60, sign * (zeros + 0.08)], axis=1),
-            ], axis=1)
-
-        c, sn = np.cos(heading)[:, None], np.sin(heading)[:, None]
-
-        def place(poly):
-            x = poly[..., 0] * c - poly[..., 1] * sn
-            y = poly[..., 0] * sn + poly[..., 1] * c
-            return np.stack([x, y], axis=-1) * s + pos[:, None, :]
-
-        shapes = [place(body), place(wing(+1.0)), place(wing(-1.0))]
-        allpts = np.concatenate([sh.reshape(-1, 2) for sh in shapes])
-        x0 = max(int(allpts[:, 0].min()) - 3, 0)
-        y0 = max(int(allpts[:, 1].min()) - 3, 0)
-        x1 = min(int(allpts[:, 0].max()) + 4, W)
-        y1 = min(int(allpts[:, 1].max()) + 4, H)
-        if x1 <= x0 or y1 <= y0:
-            return frame
-
-        mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
-        off = np.array([x0, y0], np.float32)
-        for i in range(n):
-            val = int(alpha[i] * 255)
-            if val <= 0:
+        for i in alive:
+            x, y = self.pos[i]
+            if x < -30 or x >= W + 30 or y < -30 or y >= H + 30:
                 continue
-            for sh in shapes:
-                cv2.fillConvexPoly(mask, np.round(sh[i] - off).astype(np.int32), val, cv2.LINE_AA)
-        mask = cv2.GaussianBlur(mask, (3, 3), 0)
-        inv = cv2.bitwise_not(cv2.convertScaleAbs(mask, alpha=0.95))
-        roi = frame[y0:y1, x0:x1]
-        cv2.multiply(roi, cv2.merge([inv, inv, inv]), dst=roi, scale=1.0 / 255.0)
+
+            age = self.max_life[i] - self.life[i]
+            fade_in = np.clip(age / 0.12, 0.0, 1.0)
+            fade_out = np.clip(self.life[i] / 0.35, 0.0, 1.0)
+            alpha = float(min(fade_in, fade_out))
+            if alpha <= 0.01:
+                continue
+
+            size = float(self.size[i])
+            heading = float(np.arctan2(self.vel[i, 1], self.vel[i, 0]))
+            flap = float(np.sin(self.phase[i]))
+            # Wing span changes continuously between a raised and a swept-down pose.
+            spread = 0.52 + 0.48 * abs(flap)
+            wing_drop = flap * 0.62
+
+            # Local coordinates: +X is the beak/flight direction, +/-Y are the wings.
+            body = np.array([
+                [1.05, 0.00], [0.56, 0.16], [-0.48, 0.19],
+                [-0.92, 0.05], [-0.48, -0.16], [0.56, -0.13]
+            ], np.float32) * size
+            head = np.array([[0.88, -0.02]], np.float32) * size
+            beak = np.array([[1.02, -0.045], [1.42, 0.0], [1.02, 0.045]], np.float32) * size
+            tail = np.array([
+                [-0.55, -0.07], [-1.38, -0.42], [-1.18, -0.04],
+                [-1.40, 0.35], [-0.52, 0.12]
+            ], np.float32) * size
+
+            # Each wing has individual pointed primaries instead of a plain triangle.
+            wing_top = np.array([
+                [0.34, -0.08], [0.02, -0.48], [-0.18, -0.92],
+                [-0.30, -1.42], [-0.42, -1.12], [-0.48, -1.58],
+                [-0.62, -1.22], [-0.72, -1.52], [-0.78, -1.05],
+                [-1.02, -1.30], [-0.92, -0.82], [-1.16, -0.96],
+                [-0.92, -0.42], [-0.52, -0.14]
+            ], np.float32)
+            wing_bottom = wing_top.copy()
+            wing_bottom[:, 1] *= -1.0
+
+            # Fold the wings toward the body at the bottom of each flap.
+            wing_top[:, 1] *= spread
+            wing_bottom[:, 1] *= spread
+            wing_top[:, 0] += wing_drop * np.abs(wing_top[:, 1]) * 0.22
+            wing_bottom[:, 0] -= wing_drop * np.abs(wing_bottom[:, 1]) * 0.22
+            wing_top *= size
+            wing_bottom *= size
+
+            c, sn = np.cos(heading), np.sin(heading)
+            rotation = np.array([[c, -sn], [sn, c]], np.float32)
+
+            def transform(poly):
+                return np.round(poly @ rotation.T + np.array([x, y], np.float32)).astype(np.int32)
+
+            # Draw rear wing first, then body/head/beak, then the nearer wing.
+            polys = [
+                (transform(wing_bottom), (8, 9, 13)),
+                (transform(tail), (7, 8, 12)),
+                (transform(body), (10, 11, 17)),
+                (transform(head), (13, 14, 20)),
+                (transform(beak), (24, 25, 31)),
+                (transform(wing_top), (6, 7, 11)),
+            ]
+            overlay = frame.copy()
+            for poly, color in polys:
+                cv2.fillPoly(overlay, [poly], color, cv2.LINE_AA)
+
+            # Fine feather separations and a slight shoulder highlight give the bird shape.
+            shoulder = transform(np.array([[-0.05, -0.12], [-0.42, -0.48]], np.float32) * size)
+            cv2.line(overlay, tuple(shoulder[0]), tuple(shoulder[1]),
+                     (22, 23, 29), max(1, int(size * 0.055)), cv2.LINE_AA)
+            feather_points = np.array([
+                [-0.48, -0.62], [-0.62, -0.78], [-0.76, -0.94]
+            ], np.float32) * size
+            feather_points = transform(feather_points)
+            for pt in feather_points:
+                cv2.line(overlay, tuple(transform(np.array([[-0.20, -0.28]], np.float32) * size)[0]),
+                         tuple(pt), (17, 18, 23), 1, cv2.LINE_AA)
+
+            if alpha < 0.999:
+                roi = frame
+                cv2.addWeighted(overlay, alpha, roi, 1.0 - alpha, 0, dst=roi)
+            else:
+                frame[:] = overlay
         return frame
 
 
