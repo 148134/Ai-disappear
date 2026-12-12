@@ -19,7 +19,7 @@ from camera import Camera, CameraError
 from disappearance import BackgroundCapturer, DisappearanceEffect
 from hand_tracking import (GestureStabilizer, HandTracker, NoseLocator,
                            dominant_gesture, make_mp_image)
-from particle_effect import CrowSwarm, ParticleSystem, draw_sharingan
+from particle_effect import CrowSwarm, ParticleSystem
 from segmentation import PersonSegmenter
 
 # ----------------------------- configuration ------------------------------ #
@@ -317,14 +317,6 @@ def main() -> int:
             out = effect.compose(frame, mask)
             timings.add("compose", (perf_counter() - t_c) * 1000.0)
             t_p = perf_counter()
-
-            # Sharingan eyes: drawn over the dimmed scene, fading as the head dissolves.
-            if (effect.eye_amount > 0.01 and nose is not None and face_w
-                    and nose_locator.eyes is not None):
-                spin = now * (3.0 + 6.0 * effect.eye_amount)
-                for eye in nose_locator.eyes:
-                    a_eye = effect.eye_amount * (1.0 - effect.person_alpha_at(eye[0], eye[1]))
-                    draw_sharingan(out, eye, 0.065 * face_w, spin, a_eye)
 
             if particles.enabled and not effect.paused:
                 if effect.charging:       # red embers gather around the body
