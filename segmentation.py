@@ -20,9 +20,16 @@ from mediapipe.tasks.python import vision
 
 from hand_tracking import load_model_bytes, make_mp_image
 
-MODEL_FILE = "selfie_multiclass_256x256.tflite"
-MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/image_segmenter/"
-             "selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite")
+MODELS = {
+    # Small and fast (a few ms on most CPUs). Output orientation is auto-calibrated.
+    "fast": ("selfie_segmenter.tflite",
+             "https://storage.googleapis.com/mediapipe-models/image_segmenter/"
+             "selfie_segmenter/float16/latest/selfie_segmenter.tflite"),
+    # Better edges, but ~10x slower on many laptops.
+    "accurate": ("selfie_multiclass_256x256.tflite",
+                 "https://storage.googleapis.com/mediapipe-models/image_segmenter/"
+                 "selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite"),
+}
 
 
 def smoothstep(x):
@@ -31,8 +38,10 @@ def smoothstep(x):
 
 
 class PersonSegmenter:
-    def __init__(self, input_width: int = 256, min_blob_fraction: float = 0.004):
-        base = mp_python.BaseOptions(model_asset_buffer=load_model_bytes(MODEL_FILE, MODEL_URL))
+    def __init__(self, model: str = "fast", input_width: int = 256, min_blob_fraction: float = 0.004):
+        self.model = model
+        filename, url = MODELS[model]
+        base = mp_python.BaseOptions(model_asset_buffer=load_model_bytes(filename, url))
         options = vision.ImageSegmenterOptions(
             base_options=base,
             running_mode=vision.RunningMode.VIDEO,
@@ -46,11 +55,19 @@ class PersonSegmenter:
         self._kernel = np.ones((5, 5), np.uint8)
         self.area_fraction = 0.0  # share of the frame covered by the person
 
+        # The light model's mask polarity is verified at runtime (see calibrate()).
+        self.invert = False
+        self.calibrated = model != "fast"
+        self._vote = 0
+        self._saturated_frames = 0
+
     def reset(self):
         self._prev = None
 
-    def segment(self, frame_bgr: np.ndarray, ts_ms: int) -> np.ndarray:
-        """Return a float32 mask (H, W) in [0, 1]: 1 = person."""
+    def segment(self, frame_bgr: np.ndarray, ts_ms: int, out_size=None) -> np.ndarray:
+        """Return a float32 mask in [0, 1] (1 = person) of size out_size=(w, h).
+
+        Defaults to the frame size. Asking for a smaller mask is faster."""
         h, w = frame_bgr.shape[:2]
         iw = self.input_width
         ih = int(round(iw * h / w))
@@ -61,6 +78,8 @@ class PersonSegmenter:
         first = np.squeeze(masks[0].numpy_view())
         person = (1.0 - first) if len(masks) > 1 else first
         person = person.astype(np.float32)
+        if self.invert:
+            person = 1.0 - person
         if person.shape != (ih, iw):
             person = cv2.resize(person, (iw, ih), interpolation=cv2.INTER_LINEAR)
 
@@ -89,6 +108,49 @@ class PersonSegmenter:
             soft = soft * 0.0
             self.area_fraction = 0.0
 
-        mask = cv2.resize(soft, (w, h), interpolation=cv2.INTER_LINEAR)
-        mask = cv2.GaussianBlur(mask, (0, 0), 1.5)
+        ow, oh = out_size if out_size else (w, h)
+        mask = cv2.resize(soft, (ow, oh), interpolation=cv2.INTER_LINEAR)
+        mask = cv2.GaussianBlur(mask, (0, 0), 1.0 if ow < w else 1.5)
         return mask.astype(np.float32, copy=False)
+
+    # ------------------------------------------------------------------ #
+    def calibrate(self, mask: np.ndarray, nose_xy, person_visible: bool):
+        """Make sure 1 really means "person" for the light model.
+
+        * A detected face means a person is there, so the mask at the nose must be
+          high. If it is low several times in a row, the polarity is flipped.
+        * Fallback: if the whole frame is "person" for ~2 s while no face or hand is
+          visible, the polarity is flipped as well.
+
+        `mask` and `nose_xy` must use the same coordinate system (same resolution).
+        """
+        if self.calibrated:
+            return
+        flipped = False
+        if nose_xy is not None:
+            x, y = int(nose_xy[0]), int(nose_xy[1])
+            h, w = mask.shape
+            if 2 <= x < w - 2 and 2 <= y < h - 2:
+                v = float(mask[y - 2:y + 3, x - 2:x + 3].mean())
+                if v > 0.7:
+                    self._vote += 1
+                elif v < 0.3:
+                    self._vote -= 1
+                if self._vote >= 8:
+                    self.calibrated = True
+                    print("[segmentation] mask orientation verified")
+                elif self._vote <= -8:
+                    flipped = True
+        if not person_visible and self.area_fraction > 0.9:
+            self._saturated_frames += 1
+            if self._saturated_frames > 60:
+                flipped = True
+        else:
+            self._saturated_frames = 0
+        if flipped:
+            self.invert = not self.invert
+            self.calibrated = True
+            self._prev = None
+            self._vote = 0
+            self._saturated_frames = 0
+            print(f"[segmentation] mask orientation corrected (invert={self.invert})")

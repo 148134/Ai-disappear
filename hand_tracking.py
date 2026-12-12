@@ -5,7 +5,7 @@ downloaded once into ./models on first run.
 
 Gestures
 --------
-SILENCE    index finger up and its tip touching the nose  -> disappear
+SEAL       index + middle fingers together at the nose    -> disappear (Itachi style)
 OPEN_PALM  all four fingers extended                      -> reappear
 FIST       no fingers extended                            -> pause effects
 PEACE      index + middle extended, ring + pinky curled   -> toggle particles
@@ -43,11 +43,11 @@ HAND_CONNECTIONS = [
     (0, 17),
 ]
 
-# Index fingertip must be within this fraction of the face width from the nose.
-NOSE_TOUCH_RATIO = 0.35
+# A fingertip must be within this fraction of the face width from the nose.
+SEAL_TOUCH_RATIO = 0.40
 
-ACTION_GESTURES = ("SILENCE", "OPEN_PALM", "FIST", "PEACE")
-_PRIORITY = ["SILENCE", "PEACE", "OPEN_PALM", "FIST", "POINT"]
+ACTION_GESTURES = ("SEAL", "OPEN_PALM", "FIST", "PEACE")
+_PRIORITY = ["SEAL", "PEACE", "OPEN_PALM", "FIST", "POINT"]
 
 
 # --------------------------------------------------------------------------- #
@@ -93,17 +93,22 @@ def _extension_ratio(pts, tip, pip) -> float:
 
 def classify_gesture(pts: np.ndarray, nose=None, face_width=None) -> str | None:
     index_r = _extension_ratio(pts, 8, 6)
+    middle_r = _extension_ratio(pts, 12, 10)
     index = index_r > 1.12
-    middle = _extension_ratio(pts, 12, 10) > 1.12
+    middle = middle_r > 1.12
     ring = _extension_ratio(pts, 16, 14) > 1.12
     pinky = _extension_ratio(pts, 20, 18) > 1.12
     others_curled = not (middle or ring or pinky)
 
-    # Silence: checked first and slightly more forgiving on the index finger,
-    # because a finger pointing along the face is partly foreshortened.
-    if nose is not None and face_width and others_curled and index_r > 1.0:
-        if _dist(pts[8], nose) < NOSE_TOUCH_RATIO * face_width:
-            return "SILENCE"
+    # Seal: index + middle extended, ring + pinky curled, fingertips at the nose.
+    # Checked first (and slightly forgiving on extension, since the fingers point
+    # along the face and are a little foreshortened).
+    if nose is not None and face_width and not ring and not pinky \
+            and index_r > 1.0 and middle_r > 1.0:
+        mid = (pts[8] + pts[12]) * 0.5
+        d = min(_dist(pts[8], nose), _dist(pts[12], nose), _dist(mid, nose))
+        if d < SEAL_TOUCH_RATIO * face_width:
+            return "SEAL"
 
     if index and others_curled:
         return "POINT"
@@ -229,6 +234,7 @@ class NoseLocator:
         self.memory = memory_seconds
         self._nose = None
         self._face_w = None
+        self.eyes = None  # (2, 2) smoothed eye centres in pixels
         self._last_seen = -1e9
 
     def locate(self, mp_image: mp.Image, ts_ms: int, now: float):
@@ -245,11 +251,14 @@ class NoseLocator:
             kp = best.keypoints[2]  # 0 R-eye, 1 L-eye, 2 nose tip, 3 mouth, 4/5 ears
             nose = np.array([kp.x * w, kp.y * h], dtype=np.float32)
             face_w = float(best.bounding_box.width)
+            eyes = np.array([[best.keypoints[i].x * w, best.keypoints[i].y * h] for i in (0, 1)],
+                            dtype=np.float32)
             if self._nose is None or now - self._last_seen > self.memory:
-                self._nose, self._face_w = nose, face_w
+                self._nose, self._face_w, self.eyes = nose, face_w, eyes
             else:
                 self._nose = 0.6 * nose + 0.4 * self._nose
                 self._face_w = 0.6 * face_w + 0.4 * self._face_w
+                self.eyes = 0.6 * eyes + 0.4 * self.eyes
             self._last_seen = now
 
         if self._nose is not None and now - self._last_seen <= self.memory:

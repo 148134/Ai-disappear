@@ -41,6 +41,7 @@ If the download fails, the error prints the URL; save the file into `models/` ma
 | `R` | Reappear |
 | `P` | Pause / resume effects |
 | `T` | Toggle particles |
+| `F` | Show / hide the performance panel |
 | `Q` / `Esc` | Quit |
 
 A gesture must be held continuously for 0.6 s and released before it can fire again.
@@ -52,7 +53,7 @@ A gesture must be held continuously for 0.6 s and released before it can fire ag
 | `main.py` | Main loop, HUD, keyboard + gesture actions |
 | `camera.py` | Webcam opening, mirroring, resizing |
 | `hand_tracking.py` | Hand landmarks, nose location, gesture classification, hold-time stabilizer, model download |
-| `segmentation.py` | Person segmentation mask with temporal smoothing and blob cleanup |
+| `segmentation.py` | Person segmentation (`fast` or `accurate` model), temporal smoothing, blob cleanup, auto-checked mask orientation |
 | `disappearance.py` | Background capture + dissolve/reappear compositing, glow, exposure matching |
 | `particle_effect.py` | Vectorised particle system |
 
@@ -67,3 +68,18 @@ A gesture must be held continuously for 0.6 s and released before it can fire ag
 * `cv2.imshow` errors: you may have both `opencv-python` and `opencv-contrib-python`
   installed. Run `pip uninstall opencv-python opencv-contrib-python -y` then
   `pip install opencv-contrib-python`.
+
+## Performance panel (`F`)
+
+Shows the average time of each stage plus the camera's real delivery rate, and names the
+bottleneck. If it says **CAMERA-limited**, the webcam itself is the limit (usually dim light
+makes it drop to 10-15 fps; add light or disable auto-exposure/"low-light boost" in the
+camera app). Otherwise the slowest stage is named. `segmentation*` runs in parallel with
+`hands + face`, so only the larger of the two counts toward frame time.
+
+## Segmentation model
+
+`SEGMENTATION_MODEL` in `main.py` selects the model. `"fast"` (default) is a small model that
+runs in a few milliseconds; `"accurate"` has cleaner edges but was ~170 ms/frame on a typical
+laptop. The fast model's mask direction is verified automatically at runtime (using your face), so
+if it ever prints `mask orientation corrected` that is normal.
